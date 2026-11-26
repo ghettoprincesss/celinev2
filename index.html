@@ -149,7 +149,7 @@ function matchShape(data){
   return scores[winner]>=.36 && scores[winner]-scores[1-winner]>=margin
     ?shapeTemplates[winner].card:null;
 }
-function readShape(v){
+function readCardArea(v){
   const g=geom(v),r=$('frame').getBoundingClientRect();
   const size=.456*(385/391)*1.8*r.height/g.sc;
   const x=(r.left+r.width/2-g.ox)/g.sc;
@@ -157,7 +157,7 @@ function readShape(v){
   cx.fillStyle='#fff';
   cx.fillRect(0,0,96,96);
   cx.drawImage(v,x-size/2,y-size/2,size,size,0,0,96,96);
-  return matchShape(cx.getImageData(0,0,96,96).data);
+  return cx.getImageData(0,0,96,96).data;
 }
 function geom(v){const sw=innerWidth,sh=innerHeight,sc=Math.max(sw/v.videoWidth,sh/v.videoHeight);return{sc,ox:(sw-v.videoWidth*sc)/2,oy:(sh-v.videoHeight*sc)/2}}
 function feat(v){
@@ -177,38 +177,60 @@ function nrm(f){const L=f[2]+1e-6;return [f[0],f[1],100*Math.log(L/100),100*f[3]
 function dist(a,b){let m=0;for(let i=5;i<41;i++)m+=Math.abs(a[i]-b[i]);m/=36;
   return .86*(Math.abs(a[0]-b[0])+Math.abs(a[1]-b[1]))+.05*Math.abs(a[2]-b[2])+.29*Math.abs(a[3]-b[3])+1.28*Math.abs(a[4]-b[4])+263.25*m}
 const UNCERTAIN_LEATHER=Symbol('uncertainLeather');
-function match(f){
+function paperLuminance(pixels){
+  const histogram=new Uint16Array(256);
+  for(let i=0;i<pixels.length;i+=16){
+    const tone=Math.round((pixels[i]+pixels[i+1]+pixels[i+2])/3);
+    histogram[tone]++;
+  }
+  let remaining=pixels.length/16*.06;
+  for(let tone=255;tone>=0;tone--){
+    remaining-=histogram[tone];
+    if(remaining<=0)return tone;
+  }
+  return 0;
+}
+function isNeutral(f){
+  return Math.abs(f[0]-85)+Math.abs(f[1]-85)<24;
+}
+function match(f,paper){
   const nf=nrm(f);let best=null,bd=1e9;
   for(const c of DB){let d=1e9;for(const r of [c.ref].concat(CAL[c.id]||[]))d=Math.min(d,dist(nf,nrm(r)));
     if(d<bd){bd=d;best=c}}
   const card=bd<THRESH?best:null;
-  const [tone,contrast,spread,scale]=f.slice(41);
-  const neutral=Math.abs(f[0]-85)+Math.abs(f[1]-85)<24;
-  if(neutral && tone>8 && tone<65 && f[2]<85 && contrast<.015){
-    return DB.find(c=>c.id==='couleur-noir');
+  const [tone,contrast,,scale]=f.slice(41);
+  const shade=tone/paper;
+  const relief=contrast*shade;
+
+  // Le papier blanc autour du motif sert de référence d’exposition.
+  // L’aplat noir est sombre et uniforme, le brillant est gris à grain fin.
+  if(isNeutral(f) && paper>=80){
+    if(shade>=.06 && shade<.29 && relief<.018)
+      return DB.find(c=>c.id==='couleur-noir');
+    if(shade>=.30 && shade<.78){
+      if(shade>=.48 && relief>=.035 && scale>=1.45 &&
+         (relief>=.045 || shade>=.49))
+        return DB.find(c=>c.id==='peau-graine');
+      if(shade<=.57 && relief>=.008 && relief<=.042 &&
+         (shade<=.485 || scale<1.44))
+        return DB.find(c=>c.id==='peau-brillant');
+      return UNCERTAIN_LEATHER;
+    }
   }
-  if(card?.type==='peau' || (neutral && tone>35 && tone<175 && spread>.02)){
-    // Le cuir brillant a un relief fin. Le grainé reste plus contrasté
-    // sur plusieurs pixels. Entre les deux, attendre une image plus nette.
-    if(contrast>=.075 && scale>=1.45 && (contrast>=.09 || scale>=1.8)){
-      return DB.find(c=>c.id==='peau-graine');
-    }
-    if(contrast>=.028 && contrast<=.09 && scale<=1.86 &&
-       (contrast<.075 || scale<1.45)){
-      return DB.find(c=>c.id==='peau-brillant');
-    }
+  if(card?.type==='peau' || (isNeutral(f) && card?.id==='couleur-noir'))
     return UNCERTAIN_LEATHER;
-  }
   return card;
 }
 function pulse(cls){const f=$('frame');f.classList.remove('ok','no');void f.offsetWidth;f.classList.add(cls)}
 function tick(){
   if(done||resultTimer!==null)return;
   const v=$('v');if(!v.videoWidth)return;
-  const detected=match(feat(v));
+  const features=feat(v);
+  const area=isNeutral(features)?readCardArea(v):null;
+  const detected=match(features,area?paperLuminance(area):0);
   const uncertain=detected===UNCERTAIN_LEATHER;
-  const c=uncertain?null:detected?.type==='forme'?readShape(v):detected;
-  $('scanHint').textContent=uncertain?'Cuir difficile à lire. Recentrez la carte et tenez-la immobile.':'';
+  const c=uncertain?null:detected?.type==='forme'?matchShape(area??readCardArea(v)):detected;
+  $('scanHint').textContent=uncertain?'Recentrez la carte. Gardez le contour blanc visible et tenez-la immobile.':'';
   if(dbg)dbg.textContent=c?c.nom:'Carte non reconnue';
   if(detected?.type==='forme' && !c && !got.forme)$('count').textContent='Recentrez la carte de forme';
   if(!c){last=null;streak=0;return}
